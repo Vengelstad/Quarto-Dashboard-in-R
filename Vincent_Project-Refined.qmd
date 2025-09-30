@@ -1,0 +1,1265 @@
+---
+title: "Water Potability Project Dashboard"
+format:
+  dashboard:
+    logo: Water_Logo.png
+    orientation: rows
+    scrolling: true
+    theme: darkly
+    embed-resources: true
+---
+
+```{r setup, include=FALSE,warning=FALSE}
+#include=FALSE will not include r code in output
+#warning=FALSE will remove any warnings from output
+library(DT) #v0.33 datatable()
+library(GGally) #v2.2.1
+library(ggcorrplot) #v0.1.4.1
+library(MASS) #v7.3-60.2 for Boston data
+library(flexdashboard) #v0.6.2
+library(plotly) #v4.10.4
+library(crosstalk) #v1.2.0
+library(readr) #v2.1.5 read_csv()
+library(knitr) #v1.45 kable(digits=)
+library(crosstalk) #v1.2.1 SharedData()
+library(tidymodels) #v1.2.0
+library(parsnip) #v1.2.1 linear_reg(), set_engine(), set_mode(), fit(), predict()
+library(yardstick) #v1.3.1 metrics(), rac_auc(), roc_curve(), metric_set(), conf_matrix()
+library(dplyr) #v1.1.4 %>%, select(), select_if(), filter(), mutate(), group_by(), 
+    #summarize(), tibble()
+library(ggplot2) #v3.5.1 ggplot()
+library(broom) #v1.0.6 for tidy(), augment(), glance()
+library(rsample) #v1.2.1 initial_split()
+library(reshape2)
+library(patchwork)
+library(vip) 
+library(rpart.plot) #v3.1.2 creates nicer tree plots
+```
+
+```{r}
+df <- read_csv("../data/water_potability.csv")
+```
+
+```{r}
+#| include: false
+#GIVEN - DO NOT EDIT FUNCTION
+ROC_graph <- function(pred_data, truth, probs, model_desc="", df_roc = ""){
+    #This function creates a ROC Curve. It will return a df_roc with values
+    #it used to create the graph. It will also add to a previous ROC curve
+    #The inputs are the prediction table (from augment()) and the columns for the
+    #truth and probability values. There is also an optional model description
+    #and a previous df_roc dataframe. The columns need to be strings (i.e., 'sales')
+    #Capture the auc value
+    curr_auc <- pred_data %>%
+                     roc_auc(truth = {{truth}}, {{probs}}) %>%
+                     pull(.estimate)
+    #Capture the thresholds and sens/spec
+    ###First choice creates a new df_roc table
+    if (mode(df_roc) == "character") { #if it is a tibble will be "list"
+        df_roc <- pred_data %>% roc_curve(truth = {{truth}}, {{probs}}) %>% 
+                          mutate(model = paste(model_desc,round(curr_auc,2)))
+    }
+    ###Second choice is if there is already a df_roc that was input
+    else {
+    df_roc <- bind_rows(df_roc,  #use if df_roc exists with other models
+                   pred_data %>% roc_curve(truth = {{truth}}, {{probs}}) %>% 
+                      mutate(model = paste(model_desc,round(curr_auc,2))))
+    }
+    #Plot the ROC Curve(s) 
+    print(ggplot(df_roc, 
+            aes(x = 1 - specificity, y = sensitivity, 
+                group = model, col = model)) +
+            geom_path() +
+            geom_abline(lty = 3)  +
+            scale_color_brewer(palette = "Dark2") +
+            labs(title = "ROC Curves Comparison",
+                 x = "1 - Specificity (False Positive Rate)",
+                 y = "Sensitivity (True Positive Rate)") +
+            theme_minimal() +
+            theme(legend.position = "top"))
+    #Capture the roc values in a df to add additional ROC curves
+    return(df_roc)
+}
+```
+
+```{r}
+#GIVEN
+#Find Best Threshold cutoff (DO NOT EDIT FUNCTION)
+ROC_threshold <- function(pred_data,truth,probs) {
+  #This function finds the cutoff with the max sum of sensitivity and specificity
+  #Created tidy version of:
+  #http://scipp.ucsc.edu/~pablo/pulsarness/Step_02_ROC_and_Table_function.html
+  #The inputs are the prediction table (from augment()) and the columns for the
+  #truth and probability values. The columns need to be strings (i.e., 'sales')
+ 
+  roc_curve_tbl <- pred_data %>% 
+                    roc_curve(truth = {{truth}}, {{probs}}) 
+  auc = pred_data %>%
+              roc_auc(truth = {{truth}}, {{probs}}) %>%
+              pull(.estimate)
+  best_row = which.max(roc_curve_tbl$specificity + roc_curve_tbl$sensitivity)
+  return(tibble(Best_Cutoff = round(pull(roc_curve_tbl[best_row,'.threshold']),4),
+         Sensitivity = round(pull(roc_curve_tbl[best_row,'sensitivity']),4),
+         Specificity =round(pull(roc_curve_tbl[best_row,'specificity']),4),
+         AUC_for_Model = round(auc,4)))
+}
+
+set.seed(123)
+```
+
+# Executive Summary
+
+## Row
+
+### Column
+
+::: {.card title="Executive Summary"}
+
+
+**Intro:**
+
+This project tackled the challenge of predicting water safety using machine learning on a dataset of 3,276 water samples. I built models for two main goals: predicting whether water is safe to drink (classification) and predicting pH levels (regression). While I made significant improvements from our starting point, the results show this is a tougher problem than expected.
+
+**Finished Results:**
+
+Our best classification model (XGBoost) achieved an ROC AUC of 0.72, which is a solid improvement over the baseline logistic regression that barely worked at all. The initial model essentially just guessed "not potable" for everything, but the advanced models learned to actually distinguish between safe and unsafe water samples. However, 0.72 AUC means the model is decent but not reliable enough for real-world water safety decisions where mistakes could make people sick.
+
+**Reality Check:**
+
+For predicting pH levels, all regression models struggled badly. Even my best model (Support Vector Machine) only explained about 10% of the variation in pH values - that's pretty much useless for practical purposes. The relationships between water chemistry variables and pH are either very weak or more complex than our models could capture.
+
+**Good and the Bad:**
+
+The good news is we know machine learning can find meaningful patterns in water quality data, and the feature importance results align with what water treatment experts would expect. The decision tree model, while not the most accurate, gives us clear rules that people can actually understand and use.
+The bad news is none of these models are ready for deployment. You wouldn't want to rely on a 72% accurate model to decide if your drinking water is safe. For pH prediction, the models are essentially no better than just guessing the average pH value.
+
+**What This Means:**
+
+This analysis shows promise but highlights the challenges in predicting water quality from basic chemical measurements. The models could potentially help as screening tools alongside other testing methods, but they're not replacements for proper laboratory analysis. The decision tree could be useful for educational purposes or as a first-pass screening tool, but any real water safety decisions would still need traditional testing methods.
+
+**Next Steps:**
+
+We'd need much more data, possibly different variables, or more sophisticated modeling approaches to build something suitable for real-world use. The current models are proof-of-concept level - they show it's possible to extract useful information from this data, but there's a long way to go before they're reliable enough to trust with public health decisions. 
+
+:::
+
+
+# Introduction
+
+## Row
+
+### Column {width="60%"}
+
+
+::: {.card title="Problem Description"}
+
+**Analytical Objectives**
+
+This project examines a water quality dataset with dual analytical objectives. We perform both regression and classification analysis, with **classification as the primary focus**. The main goal is to **predict whether water is potable (suitable for drinking) or not** using various water quality measurements.
+
+**Analysis Approach**
+
+First, we examine variable distributions and relationships through exploratory data analysis. Next, we perform regression analysis predicting pH values using **linear regression with feature selection**. Most importantly, we conduct **classification analysis predicting water potability (binary: 1=potable, 0=not potable)** using **logistic regression, decision trees, and XGBoost models**. We conclude by summarizing findings and identifying which water quality measurements are most predictive of potability.
+
+**Dataset Information**
+
+This dataset contains 3,276 water samples with 10 variables measuring different aspects of water quality.
+
+**Data Source:** https://www.kaggle.com/datasets/adityakadiwal/water-potability
+
+:::
+
+### Column {width="40%"}
+
+::: {.card title="Variable Definitions"}
+
+**PREDICTOR VARIABLES**
+
+- **pH**: Acidity/alkalinity level of water (0-14 scale)
+- **Hardness**: Water's capacity to precipitate soap, measured in mg/L
+- **Solids**: Total dissolved solids concentration in parts per million (ppm)
+- **Chloramines**: Chloramine disinfectant concentration in ppm
+- **Sulfate**: Sulfate ion concentration dissolved in mg/L
+- **Conductivity**: Electrical conductivity measuring ionic content in μS/cm
+- **Organic_carbon**: Organic carbon compound concentration in ppm
+- **Trihalomethanes**: Trihalomethane byproduct concentration in μg/L
+- **Turbidity**: Water clarity/light transmission property in Nephelometric Turbidity Units (NTU)
+
+**TARGET VARIABLES**
+
+- **Potability**: Binary target indicating water safety (1 = potable, 0 = not potable)
+- **pH**: Secondary target for regression analysis (0-14 scale)
+
+:::
+
+# Data Exploration
+
+## Row
+
+### Column {width="100%"}
+
+::: {.card title="Dataset Overview"}
+
+All predictor variables are numeric, with the exception of the categorical target variable, Potability. While pH and Hardness are familiar water quality measures, other variables (e.g., chloramines, trihalomethanes) represent specialized parameters commonly used in municipal and industrial water treatment facilities for comprehensive water quality assessment.
+
+:::
+
+### Column {width="100%"}
+
+::: {.card title="Summary Statistics"}
+
+The summary statistics reveal the range of values for each variable. Notably, pH, Sulfate, and Trihalomethanes contain missing values that require imputation for our modeling approach. The data shows reasonable ranges for all water quality parameters, with some variables showing wider distributions than others.
+
+```{r}
+summary(df)
+```
+
+:::
+
+# Data Visualization
+
+## Row {height="400px"}
+
+### Column {width="100%"}
+
+::: {.card title="Variable Relationships and Distributions"}
+
+- **Potability Distribution**: The target variable shows reasonable balance with approximately 39% potable water samples, making this suitable for classification modeling without severe class imbalance issues.
+
+- **pH Distribution**: Shows a roughly normal distribution centered around 7 (neutral), which is expected for natural water sources and aligns with typical drinking water standards.
+
+- **Variable Relationships**: The correlation heatmap reveals generally weak correlations between predictors, suggesting that multicollinearity should not be a major concern for our models.
+
+:::
+
+## Row {height="600px"}
+
+### Column {width="50%"}
+
+```{r}
+#| title: Distribution of Potability
+#| fig-width: 5
+#| fig-height: 2.5
+
+ggplot(df, aes(x = factor(Potability), fill = factor(Potability))) +
+  geom_bar(width = 0.6, alpha = 0.8) +
+  scale_x_discrete(labels = c("Not Potable", "Potable")) +
+  scale_fill_manual(values = c("0" = "darkred", "1" = "lightblue"),
+                    labels = c("Not Potable", "Potable")) +
+  labs(title = "Water Potability Distribution",
+       subtitle = "Response data is reasonably well balanced",
+       x = "Water Quality",
+       y = "Count",
+       fill = "Category") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, size = 12, face = "bold"),
+        plot.subtitle = element_text(hjust = 0.5, size = 10),
+        axis.title = element_text(size = 10),
+        legend.position = "none",
+        panel.grid = element_blank(),
+        plot.margin = margin(5, 5, 5, 5))
+```
+
+### Column
+
+```{r}
+#| title: pH Value Distribution
+#| fig-width: 5
+#| fig-height: 2.5
+
+ggplot(df, aes(ph))+ 
+  geom_histogram(aes(fill = ..x..), color = "white", bins = 20) +
+  labs(title = "Distribution of pH Values",
+       x = "pH",
+       y = "Frequency")+
+  theme_classic() +
+  theme(plot.title = element_text(hjust = 0.5, size = 12, face = "bold"),
+        axis.title = element_text(size = 10),
+        axis.text = element_text(size = 9),
+        panel.grid = element_blank(),
+        plot.margin = margin(5, 5, 5, 5))
+```
+
+## Row
+
+### Column {width="50%"}
+
+::: {.card title="Distribution of Predictor Variables"}
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+
+create_histogram <- function(data, var_name) {
+  ggplot(data, aes(x = .data[[var_name]])) +
+    geom_histogram(bins = 15, fill = "steelblue", alpha = 0.7, color = "white") +
+    labs(title = paste("Distribution of", var_name),
+         x = var_name,
+         y = "Count") +
+    theme_minimal() +
+    theme(plot.title = element_text(hjust = 0.5, size = 8),
+          axis.title = element_text(size = 7),
+          axis.text = element_text(size = 6),
+          plot.margin = margin(2, 2, 2, 2))
+}
+
+num_vars <- c("Hardness", "Solids", "Chloramines", "Sulfate", "Conductivity", "Organic_carbon", "Trihalomethanes", "Turbidity")
+plot_list <- map(num_vars, ~create_histogram(df, .x))
+combined_plots <- wrap_plots(plot_list, ncol = 3)
+print(combined_plots)
+```
+
+:::
+
+### Column {width="50%"}
+
+::: {.card title="Correlation Heatmap of Continuous Variables"}
+
+```{r}
+#| title: Correlation Heatmap
+#| fig-width: 5
+#| fig-height: 5
+
+ggcorrplot(cor(df %>% select(where(is.numeric)), use = "pairwise.complete.obs"), 
+           colors = c('orange','white','blue'), 
+           type='upper', 
+           lab=TRUE,
+           lab_size = 2.5,
+           tl.cex = 8) +
+  theme(plot.margin = margin(5, 5, 5, 5))
+```
+
+:::
+
+```{r}
+#| include: false
+# Convert Potability to factor for classification
+df <- df %>%
+      mutate(Potability = factor(Potability, levels=c("1","0")))
+
+#replace NA values with Median (THIS MAY CHANGE)
+df_imputed <- df %>%
+ mutate(across(where(is.numeric), ~ ifelse(is.na(.x), median(.x, na.rm = TRUE), .x)))
+
+# Step 2: Check for missing values
+colSums(is.na(df_imputed))
+```
+
+```{r}
+#| include: false
+#try to address data scale issues with recipe
+water_recipe <- recipe(Potability ~ ., data = df_imputed) %>%
+  step_normalize(all_numeric_predictors())
+```
+
+```{r}
+#| include: false
+# bake the data 
+prepped_recipe <- prep(water_recipe)
+processed_df <- bake(prepped_recipe, new_data = df_imputed)
+```
+
+```{r}
+#| include: false
+#| title: Data Splitting
+# Split Data into training and test dataframes:
+set.seed(2934)
+df_water_baked_split <- rsample::initial_split(processed_df, prop=.7, strata=Potability)
+df_water_baked_train <- rsample::training(df_water_baked_split)
+df_water_baked_test <- rsample::testing(df_water_baked_split)
+```
+
+# Baseline Modeling
+
+## Row
+
+### Column {width="33%"}
+
+::: {.card title="Baseline Classification Model"}
+
+**Baseline Classification Results**
+
+```{r}
+#| title: Baseline Logistic Regression
+#Capture the predictions and metrics
+classification_metrics <- metric_set(yardstick::accuracy, yardstick::specificity, yardstick::sensitivity, yardstick::precision)
+
+#Define the model specification for classification model
+log_spec <- logistic_reg() %>%
+             set_engine('glm') %>%
+             set_mode('classification') 
+
+#Fit the model
+log_fit <- log_spec %>%
+              fit(Potability ~ ., data = df_water_baked_train)
+
+summary(log_fit$fit)
+```
+
+```{r}
+# Store the predicted values in a new data frame
+pred_log_fit <- log_fit %>%
+                  augment(df_water_baked_test)
+```
+
+```{r}
+#| include: false
+
+pred_log_fit %>% 
+  classification_metrics(truth = Potability, estimate = .pred_class) %>%
+  kable()
+```
+
+```{r}
+#| include: false
+
+roc_auc_tree <- pred_log_fit %>%
+              roc_auc(truth = Potability, .pred_1) %>%
+              pull(.estimate)
+
+my_class_metrics <- metric_set(yardstick::accuracy, yardstick::sensitivity, 
+                               yardstick::specificity, yardstick::precision)
+
+curr_metrics <- pred_log_fit %>%
+  my_class_metrics(truth=Potability, estimate= .pred_class)
+
+results <- tibble(model = 'Baseline Logistic Regression',
+                  accuracy = curr_metrics[[1,3]], 
+                  sensitivity = curr_metrics[[2,3]],
+                  specificity = curr_metrics[[3,3]],
+                  precision = curr_metrics[[4,3]],
+                  roc_auc = roc_auc_tree)              
+
+results %>%
+  kable(digits =3)
+```
+
+```{r}
+#| include: false
+df_roc <- ROC_graph(pred_log_fit, "Potability", ".pred_1" , "Baseline Logistic Regression")
+```
+
+:::
+
+### Column {width="33%"}
+
+::: {.card title="Baseline Regression Model"}
+
+**Baseline Linear Regression**
+
+```{r}
+#| title: Baseline Linear Regression to predict pH
+
+#Define the model specification
+reg_spec <-linear_reg() %>%
+           set_engine('lm') %>%
+           set_mode('regression')
+
+#Fit the model
+reg_fit <- reg_spec %>%
+              fit(ph ~ ., data = df_water_baked_train)
+
+summary(reg_fit$fit)
+```
+
+:::
+
+```{r}
+pred_reg_fit <- reg_fit %>%
+                  augment(df_water_baked_test)
+
+curr_metrics <- pred_reg_fit %>%
+                    metrics(truth=ph,estimate=.pred)
+
+results_est <- tibble(model = 'Baseline Linear Regression',
+                  rmse = curr_metrics[[1,3]],
+                  rsq = curr_metrics[[2,3]],
+                  mae = curr_metrics[[3,3]])
+```
+
+```{r}
+#| include: false
+results_est %>%
+kable(digits = 3)
+```
+
+## Row
+
+::: {.card title="Baseline Model Assessment"}
+
+**Classification Model Analysis:**
+
+The baseline logistic regression model achieved ~61% accuracy, largely due to predicting the majority class ("not potable"). Specificity was 1.00 while sensitivity was near 0, confirming that the model failed to detect potable water samples effectively.
+
+**Regression Model Analysis:**
+
+The regression model predicting pH identified hardness, solids, chloramines, organic carbon, and turbidity as significant predictors. After feature selection, the refined model maintained comparable explanatory power with improved parsimony.
+
+**Next Steps:**
+
+Advanced modeling approaches are needed to address the classification model's poor performance and improve predictive accuracy for water potability assessment.
+
+:::
+
+# Advanced Classification Models
+
+## Row {.tabset}
+
+### Decision Tree Model
+
+```{r}
+#| include: false
+#Define Model Specifications
+tree_class_spec <- decision_tree() %>% 
+                   set_engine("rpart") %>% 
+                   set_mode("classification") 
+
+#Fit the model with all the predictors
+tree_class_fit <- tree_class_spec %>% 
+                  fit(Potability ~ ., data = df_water_baked_train)
+
+tree_class_fit
+```
+
+::: {.card title="Decision Tree for Water Potability Classification"}
+
+```{r}
+#| fig-width: 6
+#| fig-height: 4
+#| out.width: "60%"
+
+rpart.plot(tree_class_fit$fit, roundint=FALSE, 
+           main = "Decision Tree for Water Potability",
+           cex = 0.8)
+```
+
+:::
+
+```{r}
+#| include: false
+pred_final_tree_fit <- tree_class_fit %>%
+                        augment(df_water_baked_test)
+
+roc_auc_tree <- pred_final_tree_fit %>%
+              roc_auc(truth = Potability, .pred_1) %>%
+              pull(.estimate)
+
+curr_metrics_tree <- pred_final_tree_fit %>%
+  my_class_metrics(truth=Potability, estimate= .pred_class)
+
+new_results <- tibble(model = 'Decision Tree',
+                  accuracy = curr_metrics_tree[[1,3]], 
+                  sensitivity = curr_metrics_tree[[2,3]],
+                  specificity = curr_metrics_tree[[3,3]],
+                  precision = curr_metrics_tree[[4,3]],
+                  roc_auc = roc_auc_tree)              
+
+results <- bind_rows(results, new_results)
+
+results %>%
+  kable(digits =3)
+```
+
+::: {.card title="Decision Tree Performance Metrics"}
+
+```{r}
+pred_final_tree_fit %>% 
+  classification_metrics(truth = Potability, estimate = .pred_class) %>%
+  kable(caption = "Decision Tree Classification Metrics")
+```
+
+:::
+
+::: {.card title="Model Analysis"}
+
+**Decision Tree Performance:**
+
+The decision tree primarily split on sulfate concentration and pH, offering interpretable rules for assessing potability. Although performance is modest compared to XGBoost, the model's transparency makes it valuable for understanding key determinants of water safety.
+
+:::
+
+### Decision Tree VIP and ROC
+
+::: {.card title="Variable Importance Plot"}
+
+```{r}
+#| title: Variable Importance in Decision Tree
+#| fig-width: 6
+#| fig-height: 4
+#| out.width: "60%"
+
+vip(tree_class_fit) +
+  labs(title = "Variable Importance in Decision Tree") +
+  theme_minimal()
+```
+
+:::
+
+::: {.card title="ROC Curve Analysis" style="max-height: 600px; overflow: auto;"}
+
+```{r}
+#| fig-width: 6
+#| fig-height: 4
+#| out.width: "60%"
+
+df_roc <- ROC_graph(pred_final_tree_fit, "Potability", ".pred_1" , "Decision Tree", df_roc)
+```
+
+:::
+
+### Tuned XGBoost Model
+
+::: {.card title="Hyperparameter Tuned XGBoost Classification"}
+
+```{r}
+#| include: false
+#Define the Model specification
+xgb_tune_spec <- boost_tree(trees = 100,
+                            min_n = tune(),
+                            tree_depth = tune(),
+                            learn_rate = tune(),
+                            loss_reduction = tune(),
+                            sample_size = tune(),
+                            mtry = tune()) %>%
+                set_engine("xgboost") %>% 
+                set_mode("classification")
+```
+
+```{r}
+#| include: false
+# Create the folds and tuning grid
+set.seed(444)
+my_folds <- vfold_cv(df_water_baked_train, v=5)
+
+xgb_grid <- grid_latin_hypercube(
+              tree_depth(),
+              min_n(),
+              loss_reduction(),
+              sample_size = sample_prop(),
+              finalize(mtry(), df_water_baked_train),
+              learn_rate(),
+              size = 10)
+```
+
+```{r}
+#Fit a workflow and resample across the folds
+xgb_wf <- workflow() %>%
+            add_model(xgb_tune_spec) %>%
+            add_formula(Potability ~ .)
+
+xgb_wf
+```
+
+```{r}
+#| include: false
+set.seed(444)
+
+xgb_rs <- xgb_wf %>%
+            tune_grid(resamples = my_folds,
+                      grid = xgb_grid,
+                      metrics = metric_set(yardstick::accuracy, 
+                                         yardstick::sensitivity, 
+                                         yardstick::specificity, 
+                                         yardstick::roc_auc))
+```
+
+```{r}
+best_auc <- select_best(xgb_rs, metric="roc_auc")
+
+best_auc %>%
+  kable(caption = "Optimal XGBoost Hyperparameters")
+```
+
+:::
+
+```{r}
+final_xgb_wf <- xgb_wf %>%
+                  finalize_workflow(best_auc)
+
+final_xgb_fit <- final_xgb_wf %>%
+                    fit(data = df_water_baked_train)
+```
+
+::: {.card title="XGBoost Model Performance and Analysis"}
+
+```{r}
+pred_final_xgb_fit <- final_xgb_fit %>%
+                        augment(df_water_baked_test)
+
+pred_final_xgb_fit %>% 
+  my_class_metrics(truth = Potability, estimate = .pred_class) %>%
+  kable(caption = "XGBoost Classification Metrics")
+```
+
+```{r}
+#| include: false
+roc_auc_xgb <- pred_final_xgb_fit %>%
+              roc_auc(truth = Potability, .pred_1) %>%
+              pull(.estimate)
+
+curr_metrics_xgb <- pred_final_xgb_fit %>%
+  my_class_metrics(truth=Potability, estimate= .pred_class)
+
+new_results <- tibble(model = 'XGBoost',
+                  accuracy = curr_metrics_xgb[[1,3]], 
+                  sensitivity = curr_metrics_xgb[[2,3]],
+                  specificity = curr_metrics_xgb[[3,3]],
+                  precision = curr_metrics_xgb[[4,3]],
+                  roc_auc = roc_auc_xgb)              
+
+results <- bind_rows(results, new_results)
+
+results %>%
+  kable(digits =3)
+```
+
+:::
+
+::: {.card title="XGBoost with Optimized Threshold"}
+
+```{r}
+best_cut_xgb <- ROC_threshold(pred_final_xgb_fit, 'Potability', '.pred_1')
+
+best_cut_xgb %>%
+  kable(digits=3, caption = "Optimal Probability Threshold")
+```
+
+```{r}
+cutoff_xgb_tune <- pred_final_xgb_fit %>%
+                   mutate(pred_new_cut = factor(ifelse(.pred_1 > best_cut_xgb[[1]],"1","0"),
+                                             levels=c("1","0")))
+```
+
+```{r}
+cutoff_xgb_tune %>% 
+  my_class_metrics(truth = Potability, estimate = pred_new_cut) %>%
+  kable(caption = "XGBoost Performance with Optimized Threshold")
+```
+
+
+```{r}
+#| include: false
+roc_auc_xgb <- pred_final_xgb_fit %>%
+              roc_auc(truth = Potability, .pred_1) %>%
+              pull(.estimate)
+
+curr_metrics_xgb <- cutoff_xgb_tune %>%
+  my_class_metrics(truth=Potability, estimate= pred_new_cut)
+
+new_results <- tibble(model = 'XGBoost adjusted threshold',
+                  accuracy = curr_metrics_xgb[[1,3]], 
+                  sensitivity = curr_metrics_xgb[[2,3]],
+                  specificity = curr_metrics_xgb[[3,3]],
+                  precision = curr_metrics_xgb[[4,3]],
+                  roc_auc = roc_auc_xgb)              
+
+results <- bind_rows(results, new_results)
+
+results %>%
+  kable(digits =3)
+```
+
+
+**Threshold Analysis:**
+
+The tuned XGBoost model with an adjusted probability threshold of 0.496 improved sensitivity while maintaining balanced accuracy. This adjustment highlights the trade-off between sensitivity (detecting potable samples) and specificity (avoiding false positives).
+
+:::
+
+### XGBoost VIP and ROC
+
+::: {.card title="XGBoost Feature Importance" style="max-height: 600px; overflow: auto;"}
+
+```{r}
+#| fig-width: 5
+#| fig-height: 3
+#| out.width: "60%"
+
+final_xgb_fit %>% 
+  extract_fit_parsnip() %>% 
+  vip(aesthetics = list(fill = "steelblue", col = "black")) +
+  labs(title = "XGBoost Feature Importance") +
+  theme_minimal()
+```
+
+:::
+
+::: {.card title="ROC Curve Comparison" style="max-height: 600px; overflow: auto;"}
+
+```{r}
+#| fig-width: 6
+#| fig-height: 4
+#| out.width: "60%"
+
+df_roc <- ROC_graph(pred_final_xgb_fit, "Potability", ".pred_1" , "Tuned XGBoost", df_roc)
+```
+
+:::
+
+### Model Comparison
+
+::: {.card title="Classification Model Performance Comparison"}
+
+```{r}
+
+results %>%
+  kable(digits = 3, caption = "Comprehensive Classification Model Performance")
+```
+
+**Key Findings:**
+
+- **XGBoost adjusted threshold** achieved the best overall performance with highest ROC AUC (0.652) and balanced sensitivity/specificity, and slightly higher accuracy than the regular XGBoost
+- **Decision Tree** provides the most interpretable results while maintaining competitive performance  
+- **pH, Sulfate, and Conductivity** consistently emerge as the most important predictive features across all models
+
+**Recommendation:**
+
+XGBoost is recommended for deployment due to its superior predictive accuracy, while Decision Trees remain useful for interpretability and stakeholder communication.
+
+:::
+
+::: {.card title="ROC Curve Comparison"}
+
+```{r}
+ggplot(df_roc, 
+       aes(x = 1 - specificity, y = sensitivity,
+           group = model, col = model)) + 
+    geom_path() + 
+    geom_abline(lty = 3) +  # Diagonal reference line
+    geom_hline(yintercept = 0.500 , linetype = "dashed", color = "black") +    # Horizontal line
+    geom_vline(xintercept = 1 - 0.742 , linetype = "dashed", color = "black") +   # Vertical line
+    labs(x = "False Positive Rate (1 - Specificity)",
+         y = "True Positive Rate (Sensitivity)",
+         title = "ROC Curve Comparison") +
+    theme_minimal()
+```
+
+:::
+
+# Advanced Estimation Models
+
+## Row {.tabset}
+
+### LASSO Regression
+
+```{r}
+#| include: false
+#GAI helped here
+# Robust preprocessing - converting Potability from factor to numeric
+robust_recipe <- recipe(ph ~ ., data = df_water_baked_train) %>%
+  step_mutate(Potability = as.numeric(as.character(Potability))) %>%  # Convert factor to numeric 0/1
+  step_filter_missing(all_predictors(), threshold = 0.1) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_zv(all_predictors()) %>%
+  step_nzv(all_predictors()) %>%
+  step_corr(all_numeric_predictors(), threshold = 0.95) %>%
+  step_range(all_numeric_predictors(), min = -3, max = 3)  # Cap outliers
+
+# Conservative penalty grid
+penalty_grid <- tibble(penalty = 10^seq(-4, -1, length.out = 15))
+
+# Model specification
+lasso_spec <- linear_reg(penalty = tune(), mixture = 1) %>% 
+  set_engine("glmnet") %>% 
+  set_mode("regression")
+
+# Workflow
+robust_wf <- workflow() %>%
+  add_model(lasso_spec) %>% 
+  add_recipe(robust_recipe)
+
+# Stratified CV folds
+set.seed(456)
+robust_folds <- vfold_cv(df_water_baked_train, v = 5)
+
+# Tune with error handling
+robust_results <- robust_wf %>%
+  tune_grid(
+    resamples = robust_folds,
+    grid = penalty_grid,
+    metrics = metric_set(mae, rmse, rsq),
+    control = control_grid(save_pred = TRUE, verbose = TRUE)
+  )
+
+# Check results
+robust_results %>% 
+  collect_metrics() %>%
+  filter(.metric == "rsq") %>%
+  arrange(penalty)
+```
+
+::: {.card title= "Model Performance Across Penalty Levels"}
+
+```{r}
+# Plot tuning results
+robust_results %>% autoplot()
+```
+
+:::
+
+```{r}
+# First, select the best penalty parameter
+best_penalty <- robust_results %>%
+  select_best(metric = "rsq")  # or use "rmse" or "mae" depending on your preference
+
+# Finalize the workflow with the best penalty
+final_robust_wf <- robust_wf %>%
+  finalize_workflow(best_penalty)
+```
+
+::: {.card title= "LASSO Regression Analysis"}
+
+```{r}
+# Fit the finalized workflow to the training data and predict on test data
+lasso_pred <- final_robust_wf %>%
+  fit(data = df_water_baked_train) %>%
+  augment(df_water_baked_test)
+
+# Calculate metrics
+curr_metrics <- lasso_pred %>%
+  metrics(truth = ph, estimate = .pred)
+
+# Add to results table
+results_new <- tibble(model = 'LASSO Regression',
+                     rmse = curr_metrics[[1,3]],
+                     rsq = curr_metrics[[2,3]],
+                     mae = curr_metrics[[3,3]])
+
+results_est <- bind_rows(results_est, results_new)
+results_est %>%
+  kable(caption = "Regression Model Performance Comparison")
+```
+
+**Model Analysis:**
+
+The LASSO regression underperformed relative to the baseline linear regression, with an R² of ~0.015. The regularization penalty likely shrank already small coefficients toward zero, reducing explanatory power for this particular dataset.
+
+:::
+
+::: {.card title = "LASSO: Actual vs. Predicted Values"}
+
+```{r}
+#| fig-width: 12
+#| fig-height: 8
+
+ggplot(data = lasso_pred,
+            aes(x = .pred, y = ph)) + 
+        geom_point(col = "#6e0000", alpha = 0.6) +
+        geom_abline(slope = 1, intercept = 0) +
+        labs(title = "LASSO Regression: Actual vs. Predicted",
+             x = "Predicted pH",
+             y = "Actual pH") +
+        theme_minimal()
+```
+
+:::
+
+### Tuned Random Forest Model
+
+::: {.card title = "Random Forest Regression"}
+
+```{r}
+# Random Forest
+rf_spec <- rand_forest(
+  mtry = tune(),
+  trees = 100,
+  min_n = tune()
+) %>%
+  set_engine("ranger") %>%
+  set_mode("regression")
+
+rf_wf <- workflow() %>%
+  add_model(rf_spec) %>%
+  add_recipe(recipe(ph ~ ., data = df_water_baked_train) %>%
+    step_rm(Potability) %>%
+    step_impute_median(all_numeric_predictors()))
+
+rf_grid <- grid_regular(
+  mtry(range = c(2, 8)),
+  min_n(range = c(5, 20)),
+  levels = 5
+)
+```
+
+```{r}
+#| cache: true
+# Tune the model
+set.seed(456)
+rf_results <- rf_wf %>%
+  tune_grid(
+    resamples = robust_folds,
+    grid = rf_grid,
+    metrics = metric_set(mae, rmse, rsq)
+  )
+```
+
+```{r}
+# Results visualization
+rf_results %>% autoplot() + 
+  labs(title = "Random Forest Hyperparameter Tuning Results")
+```
+
+```{r}
+# First, select the best penalty parameter
+best_penalty <- rf_results %>%
+  select_best(metric = "rsq")
+
+# Finalize the workflow with the best penalty
+final_wf <- rf_wf %>%
+  finalize_workflow(best_penalty)
+
+# Fit the finalized workflow to the training data and predict on test data
+random_forest_pred <- final_wf %>%
+  fit(data = df_water_baked_train) %>%
+  augment(df_water_baked_test)
+
+# Calculate metrics
+curr_metrics <- random_forest_pred %>%
+  metrics(truth = ph, estimate = .pred)
+
+# Add to results table
+results_new <- tibble(model = 'Random Forest',
+                     rmse = curr_metrics[[1,3]],
+                     rsq = curr_metrics[[2,3]],
+                     mae = curr_metrics[[3,3]])
+
+results_est <- bind_rows(results_est, results_new)
+```
+
+**Tuning Analysis:**
+
+The tuning results show that a node size of 16 and 6 random predictors provided the best R² performance. The Random Forest model showed marginal improvement over the baseline linear regression.
+
+:::
+
+::: {.card title="Random Forest: Actual vs. Predicted Values"}
+
+```{r}
+#| fig-width: 12
+#| fig-height: 8
+
+ggplot(data = random_forest_pred,
+            aes(x = .pred, y = ph)) + 
+        geom_point(col = "#6e0000", alpha = 0.6) +
+        geom_abline(slope = 1, intercept = 0) +
+        labs(title = "Random Forest: Actual vs. Predicted",
+             x = "Predicted pH",
+             y = "Actual pH") +
+        theme_minimal()
+```
+
+:::
+
+::: {.card title = "Random Forest Analysis"}
+
+The actual vs. predicted plot reveals considerable scatter in predictions, with many values clustered around the mean. This suggests the model struggles to capture the full range of pH variation in the data.
+
+:::
+
+### Tuned Support Vector Machine Model
+
+::: {.card title = "Optimal Parameters"}
+
+```{r}
+#Define grid parameters
+svc_grid <- expand_grid(cost = c(1:8),
+                  rbf_sigma = c(0.001, 0.01, .1))
+
+#Define Model Specification
+svc_tune_spec <- svm_rbf(cost = tune(),
+                                rbf_sigma = tune()) %>% 
+                          set_engine("kernlab", 
+                                     type = "eps-svr") %>% 
+                          set_mode("regression")
+
+#Define our workflow 
+svc_wf <- workflow()%>%
+            add_model(svc_tune_spec)%>%
+            add_formula(ph ~ .)
+
+#Tune on the grid of values
+svc_rs <- svc_wf %>% 
+              tune_grid(resamples = my_folds,
+                        grid = svc_grid)
+```
+
+```{r}
+# Finalize the workflow with the best model
+final_svm_wf <- svc_wf %>% 
+                finalize_workflow(select_best(svc_rs, metric = "rsq"))
+```
+
+```{r}
+# Get the metrics for the best model
+svc_rs %>%
+  collect_metrics() %>%
+  filter(cost == select_best(svc_rs, metric = "rsq")$cost,
+         rbf_sigma == select_best(svc_rs, metric = "rsq")$rbf_sigma) %>%
+  kable(caption = "Optimal SVM Hyperparameters")
+```
+
+```{r}
+# Fit the finalized workflow to the training data and predict on test data
+svm_pred <- final_svm_wf %>%
+  fit(data = df_water_baked_train) %>%
+  augment(df_water_baked_test)
+
+# Calculate metrics
+curr_metrics <- svm_pred %>%
+  metrics(truth = ph, estimate = .pred) 
+
+# Add to results table
+results_new <- tibble(model = 'Support Vector Machine',
+                     rmse = curr_metrics[[1,3]],
+                     rsq = curr_metrics[[2,3]],
+                     mae = curr_metrics[[3,3]])
+
+results_est <- bind_rows(results_est, results_new)
+```
+
+:::
+
+::: {.card title="SVM: Actual vs. Predicted Values"}
+
+```{r}
+#| fig-width: 12
+#| fig-height: 8
+
+ggplot(data = svm_pred, 
+            aes(x = .pred, y = ph)) + 
+        geom_point(col = "#6e0000", alpha = 0.6) +
+        geom_abline(slope = 1, intercept = 0) +
+        labs(title = "Support Vector Machine: Actual vs. Predicted",
+             x = "Predicted pH",
+             y = "Actual pH") +
+        theme_minimal()
+```
+
+:::
+
+::: {.card title = "SVM Analysis"}
+
+The Support Vector Machine model shows improved alignment along the prediction line compared to other models, though predictive performance remains modest. The scatter pattern is less dispersed than the Random Forest model.
+
+:::
+
+### Model Comparison
+
+::: {.card title="Regression Model Performance Comparison"}
+
+```{r}
+results_est %>%
+  kable(digits = 3, caption = "Comprehensive Regression Model Performance")
+```
+
+**Key Findings:**
+
+- **Random Forest** achieved R² of (0.024), showing marginal improvement over baseline linear regression
+- **LASSO Regression** performed poorly due to excessive regularization of already small coefficients
+- **Support Vector Machine** showed competitive performance with the best R² of the models (.095) with improved visual alignment in predictions
+
+**Recommendation:**
+
+The Random Forest model is recommended for pH prediction due to its superior R² performance, though all models show limited explanatory power for this particular dataset.
+
+:::
+
+::: {.card title="Combined Actual vs. Predicted Comparison"}
+
+```{r}
+
+
+# Combine all predictions into one dataframe
+combined_pred <- bind_rows(
+  random_forest_pred %>% select(ph, .pred) %>% mutate(model = "Random Forest"),
+  lasso_pred  %>% select(ph, .pred) %>% mutate(model = "LASSO"),
+  svm_pred %>% select(ph, .pred) %>% mutate(model = "Support Vector Machine")
+) %>%
+  rename(actual = ph, predicted = .pred)
+
+#| fig-width: 12
+#| fig-height: 8
+
+# Create the plot
+ggplot(combined_pred, aes(x = actual, y = predicted, color = model)) +
+  geom_point(alpha = 0.6, size = 2) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "black") +
+  labs(title = "Regression Models: Actual vs. Predicted pH Values",
+       x = "Actual pH",
+       y = "Predicted pH",
+       color = "Model") +
+  theme_minimal() +
+  scale_color_viridis_d()
+```
+
+:::
+
+# Conclusions
+
+## Row
+
+::: {.card title="Project Summary and Key Insights"}
+
+**Model Performance Summary:**
+
+This analysis successfully developed models for water potability with meaningful improvements over baseline approaches. The XGBoost adjusted threshold model achieved the strongest classification performance (AUC = 0.65) for predicting Potability, representing a substantial improvement over the baseline logistic regression model. However I don't think using these models would be useful in reality since the accuracy is not very high. there could be systematic bias present in the data and modeling approach because of the many qualities in water not present in the data that might make it not drinkable. 
+
+**Business Impact:**
+
+- **Rapid Water Quality Screening**: Models could maybe assist water quality assessment processes
+- **Interpretable Decision Rules**: Decision tree provides rules which can be usefull
+- **Resource Optimization**: Feature does tell us something interesting
+
+**Key Predictive Features:**
+
+Across all Potability models, **pH, sulfate concentration, and conductivity** consistently emerged as the most important predictors of water potability, providing valuable insights for water quality assessment protocols.
+
+**Future Recommendations:**
+
+- **Data Enhancement**: Collect additional water samples to improve model robustness and generalizability
+- **Feature Engineering**: Investigate interaction effects between chemical parameters to capture complex relationships
+
+**Reflection**
+
+If I were given another week I would consider more types of models to try to improve my classification accuracy and AUC. I think I would try combining multiple model predictions in an ensemble model for enhanced accuracy. however, I am somewhat limited with the data that I currently have. from the beginning I could see the weak correlations between any of the variables probably meant that none of my models would be very predictive or accurate. It could be wise to look at more data sets related to water potability and see if there's anything I can find on how other people set up models if applicable. 
+
+:::
+
+
+::: {.card title="Smiley"}
+
+Thank you for reading
+
+```{r}
+# Large Smiley Face with ggplot2
+suppressPackageStartupMessages(library(ggplot2))
+
+# helper to make circles
+circle <- function(cx, cy, r, n = 500) {
+  t <- seq(0, 2*pi, length.out = n)
+  data.frame(x = cx + r*cos(t), y = cy + r*sin(t))
+}
+
+# parts
+face  <- circle(0, 0, 1.0)
+eyeL  <- circle(-0.35, 0.35, 0.12)
+eyeR  <- circle( 0.35, 0.35, 0.12)
+deg   <- seq(200, 340, length.out = 400) * pi/180       # smile arc (degrees -> radians)
+mouth <- data.frame(x = 0.62*cos(deg),
+                    y = -0.10 + 0.62*sin(deg))
+
+# plot
+ggplot() +
+  geom_polygon(data = face, aes(x, y), fill = "#FFD84D", color = "black", linewidth = 2) +
+  geom_polygon(data = eyeL, aes(x, y), fill = "white", color = "black", linewidth = 1) +
+  geom_polygon(data = eyeR, aes(x, y), fill = "white", color = "black", linewidth = 1) +
+  geom_point(aes(x = -0.35, y = 0.35), size = 12) +     # pupils
+  geom_point(aes(x =  0.35, y = 0.35), size = 12) +
+  geom_path(data = mouth, aes(x, y), linewidth = 5, lineend = "round") +
+  coord_fixed(xlim = c(-1.2, 1.2), ylim = c(-1.2, 1.2)) +
+  theme_void() +
+  theme(plot.background = element_rect(fill = "white", color = NA))
+
+```
+:::
